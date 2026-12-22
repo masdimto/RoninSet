@@ -14,7 +14,7 @@ namespace RoninSet
         public override string Name => "RoninSet";
         public override string Author => "Kamu";
         public override string Description => "Wandering Ronin Set - Katana & Muramasa Dash Slash";
-        public override Version Version => new Version(2, 3, 1);
+        public override Version Version => new Version(2, 4, 0);
 
         // Pengaturan Skill
         private const int RequiredSwings = 7;     // Tiap 7x ayun -> Dash
@@ -135,7 +135,12 @@ namespace RoninSet
             // 2. Efek visual & suara Ninja Dodge tertinggal di posisi awal
             NetMessage.SendData(62, -1, -1, null, pIdx, 1);
 
-            // 3. Teleport instan + sync posisi pemain
+            // 3. Reset momentum vertikal supaya lurus horizontal saat lompat/terbang
+            p.velocity.Y = 0f;
+            p.fallStart = (int)(targetY / 16f);
+
+            // Teleport instan + paksa sync posisi & velocity ke client
+            p.position = new Vector2(targetX, targetY);
             tsPlayer.Teleport(targetX, targetY);
             NetMessage.SendData(13, -1, -1, null, pIdx);
 
@@ -163,13 +168,11 @@ namespace RoninSet
 
                 if (dashPath.Intersects(npc.Hitbox))
                 {
-                    npc.life -= trueDmg;
-                    if (npc.life <= 0)
-                    {
-                        npc.life = 0;
-                        npc.checkDead();
-                    }
-                    NetMessage.SendData(23, -1, -1, null, npc.whoAmI);
+                    // Berikan damage asli menggunakan StrikeNPC + Packet 28 (NPC Strike)
+                    npc.StrikeNPC(trueDmg, 0f, dir, false, false, false);
+                    NetMessage.SendData(28, -1, -1, null, npc.whoAmI, trueDmg, 0f, dir, 0, 0, 0);
+                    npc.netUpdate = true;
+
                     SendCombatText($"⚔ -{trueDmg}", textColor, new Vector2(npc.Center.X, npc.Top.Y - 24f));
                 }
             }
@@ -220,7 +223,7 @@ namespace RoninSet
 
                 if (!isNowActive) continue;
 
-                // 3. Deteksi ayunan langsung di GameUpdate (responsif saat diam, jalan, lompat, maupun terbang)
+                // 3. Deteksi ayunan langsung di GameUpdate
                 if (p.controlUseItem)
                 {
                     uint minDelay = (uint)Math.Max(8, heldItem.useAnimation - 5);
