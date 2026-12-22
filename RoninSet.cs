@@ -14,7 +14,7 @@ namespace RoninSet
         public override string Name => "RoninSet";
         public override string Author => "Kamu";
         public override string Description => "Wandering Ronin Set - Katana & Muramasa Dash Slash";
-        public override Version Version => new Version(2, 1, 0);
+        public override Version Version => new Version(2, 2, 0);
 
         // Pengaturan Skill
         private const int RequiredSwings = 7;    // Tiap 7x ayun -> Dash
@@ -23,8 +23,8 @@ namespace RoninSet
         // State per pemain
         private readonly bool[] roninActive = new bool[Main.maxPlayers];
         private readonly bool[] nightTextShown = new bool[Main.maxPlayers];
-        private readonly bool[] wasSwinging = new bool[Main.maxPlayers];
         private readonly int[] swingCount = new int[Main.maxPlayers];
+        private readonly uint[] lastSwingTick = new uint[Main.maxPlayers];
 
         public RoninSet(Main game) : base(game) { }
 
@@ -32,6 +32,7 @@ namespace RoninSet
         {
             ServerApi.Hooks.GameUpdate.Register(this, OnGameUpdate);
             ServerApi.Hooks.ServerLeave.Register(this, OnLeave);
+            GetDataHandlers.PlayerUpdate += OnPlayerUpdate;
         }
 
         protected override void Dispose(bool disposing)
@@ -40,6 +41,7 @@ namespace RoninSet
             {
                 ServerApi.Hooks.GameUpdate.Deregister(this, OnGameUpdate);
                 ServerApi.Hooks.ServerLeave.Deregister(this, OnLeave);
+                GetDataHandlers.PlayerUpdate -= OnPlayerUpdate;
             }
             base.Dispose(disposing);
         }
@@ -51,8 +53,8 @@ namespace RoninSet
             {
                 roninActive[idx] = false;
                 nightTextShown[idx] = false;
-                wasSwinging[idx] = false;
                 swingCount[idx] = 0;
+                lastSwingTick[idx] = 0;
             }
         }
 
@@ -167,6 +169,35 @@ namespace RoninSet
             }
         }
 
+        // Deteksi ayunan langsung dari paket PlayerUpdate (bisa deteksi walaupun klik kiri ditahan)
+        private void OnPlayerUpdate(object sender, GetDataHandlers.PlayerUpdateEventArgs args)
+        {
+            if (args.Player == null || !args.Player.Active) return;
+
+            Player p = args.Player.TPlayer;
+            int pIdx = p.whoAmI;
+
+            if (!HasWanderingSet(p) || !IsRoninWeapon(p.HeldItem.type))
+                return;
+
+            if (!args.Control.IsUsingItem)
+                return;
+
+            // Jeda minimal per ayunan berdasarkan useAnimation senjata
+            uint minDelay = (uint)Math.Max(10, p.HeldItem.useAnimation - 2);
+            if (Main.GameUpdateCount - lastSwingTick[pIdx] < minDelay)
+                return;
+
+            lastSwingTick[pIdx] = Main.GameUpdateCount;
+            swingCount[pIdx]++;
+
+            if (swingCount[pIdx] >= RequiredSwings)
+            {
+                swingCount[pIdx] = 0;
+                PerformDashSlash(args.Player);
+            }
+        }
+
         private void OnGameUpdate(EventArgs args)
         {
             foreach (TSPlayer tsPlayer in TShock.Players)
@@ -179,7 +210,7 @@ namespace RoninSet
                 bool hasWeapon = IsRoninWeapon(p.HeldItem.type);
                 bool isNowActive = hasSet && hasWeapon;
 
-                // 1. Pasif malam hari (mulai 7:30 PM): cukup pakai set Ronin (tanpa harus pegang senjata)
+                // 1. Pasif malam hari (mulai 7:30 PM): cukup pakai set Ronin
                 bool isNightStealth = hasSet && !Main.dayTime;
                 if (isNightStealth && !nightTextShown[pIdx])
                 {
@@ -196,7 +227,7 @@ namespace RoninSet
                     p.aggro -= 400;
                 }
 
-                // 2. RONIN STANCE & Dash Slash: butuh set Ronin + Katana/Muramasa
+                // 2. RONIN STANCE
                 if (isNowActive && !roninActive[pIdx])
                 {
                     roninActive[pIdx] = true;
@@ -206,23 +237,8 @@ namespace RoninSet
                 {
                     roninActive[pIdx] = false;
                     swingCount[pIdx] = 0;
-                    wasSwinging[pIdx] = false;
+                    lastSwingTick[pIdx] = 0;
                 }
-
-                if (!isNowActive) continue;
-
-                // 3. Deteksi ayunan senjata -> Dash Slash tiap 7x ayun
-                bool isSwinging = p.controlUseItem;
-                if (isSwinging && !wasSwinging[pIdx])
-                {
-                    swingCount[pIdx]++;
-                    if (swingCount[pIdx] >= RequiredSwings)
-                    {
-                        swingCount[pIdx] = 0;
-                        PerformDashSlash(tsPlayer);
-                    }
-                }
-                wasSwinging[pIdx] = isSwinging;
             }
         }
     }
