@@ -14,7 +14,7 @@ namespace RoninSet
         public override string Name => "RoninSet";
         public override string Author => "Kamu";
         public override string Description => "Wandering Ronin Set - Katana & Muramasa Dash Slash";
-        public override Version Version => new Version(2, 4, 0);
+        public override Version Version => new Version(2, 4, 1);
 
         // Pengaturan Skill
         private const int RequiredSwings = 7;     // Tiap 7x ayun -> Dash
@@ -168,8 +168,8 @@ namespace RoninSet
 
                 if (dashPath.Intersects(npc.Hitbox))
                 {
-                    // Berikan damage asli menggunakan StrikeNPC + Packet 28 (NPC Strike)
-                    npc.StrikeNPC(trueDmg, 0f, dir, false, false, false);
+                    // Berikan damage asli menggunakan StrikeNPC (5 parameter) + Packet 28 (NPC Strike)
+                    npc.StrikeNPC(trueDmg, 0f, dir, false, false);
                     NetMessage.SendData(28, -1, -1, null, npc.whoAmI, trueDmg, 0f, dir, 0, 0, 0);
                     npc.netUpdate = true;
 
