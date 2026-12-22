@@ -14,11 +14,11 @@ namespace RoninSet
         public override string Name => "RoninSet";
         public override string Author => "Kamu";
         public override string Description => "Wandering Ronin Set - Katana & Muramasa Dash Slash";
-        public override Version Version => new Version(2, 2, 0);
+        public override Version Version => new Version(2, 3, 1);
 
         // Pengaturan Skill
-        private const int RequiredSwings = 7;    // Tiap 7x ayun -> Dash
-        private const int DashDistanceTiles = 7; // Jarak dash horizontal (7 tile)
+        private const int RequiredSwings = 7;     // Tiap 7x ayun -> Dash
+        private const int DashDistanceTiles = 18; // Jarak dash horizontal (18 tile)
 
         // State per pemain
         private readonly bool[] roninActive = new bool[Main.maxPlayers];
@@ -32,7 +32,6 @@ namespace RoninSet
         {
             ServerApi.Hooks.GameUpdate.Register(this, OnGameUpdate);
             ServerApi.Hooks.ServerLeave.Register(this, OnLeave);
-            GetDataHandlers.PlayerUpdate += OnPlayerUpdate;
         }
 
         protected override void Dispose(bool disposing)
@@ -41,7 +40,6 @@ namespace RoninSet
             {
                 ServerApi.Hooks.GameUpdate.Deregister(this, OnGameUpdate);
                 ServerApi.Hooks.ServerLeave.Deregister(this, OnLeave);
-                GetDataHandlers.PlayerUpdate -= OnPlayerUpdate;
             }
             base.Dispose(disposing);
         }
@@ -95,17 +93,17 @@ namespace RoninSet
             );
         }
 
-        private void PerformDashSlash(TSPlayer tsPlayer)
+        private void PerformDashSlash(TSPlayer tsPlayer, Item weapon)
         {
             Player p = tsPlayer.TPlayer;
             int pIdx = p.whoAmI;
-            int dir = p.direction; // 1 = kanan, -1 = kiri
+            int dir = p.direction == 0 ? 1 : p.direction; // 1 = kanan, -1 = kiri
 
             Vector2 startPos = p.position;
             float targetX = startPos.X;
             float targetY = startPos.Y;
 
-            // 1. Cek tembok padat per 1 tile supaya berhenti sebelum menabrak blok
+            // 1. Cek tembok padat per 1 tile (stop tepat di depan blok)
             for (int i = 1; i <= DashDistanceTiles; i++)
             {
                 float checkX = startPos.X + (i * 16f * dir);
@@ -116,8 +114,14 @@ namespace RoninSet
                 bool blocked = false;
                 for (int ty = tileYTop; ty <= tileYBot; ty++)
                 {
-                    if (WorldGen.InWorld(tileX, ty) && Main.tile[tileX, ty] != null &&
-                        Main.tile[tileX, ty].active() && Main.tileSolid[Main.tile[tileX, ty].type])
+                    if (!WorldGen.InWorld(tileX, ty, 1))
+                    {
+                        blocked = true;
+                        break;
+                    }
+
+                    var tile = Main.tile[tileX, ty];
+                    if (tile != null && tile.active() && Main.tileSolid[tile.type] && !Main.tileSolidTop[tile.type])
                     {
                         blocked = true;
                         break;
@@ -131,23 +135,25 @@ namespace RoninSet
             // 2. Efek visual & suara Ninja Dodge tertinggal di posisi awal
             NetMessage.SendData(62, -1, -1, null, pIdx, 1);
 
-            // 3. Teleport ke posisi akhir dash
+            // 3. Teleport instan + sync posisi pemain
             tsPlayer.Teleport(targetX, targetY);
+            NetMessage.SendData(13, -1, -1, null, pIdx);
 
             // 4. Hitbox jalur yang dilewati dash -> True Damage 2x damage senjata
             float minX = Math.Min(startPos.X, targetX);
             float maxX = Math.Max(startPos.X + p.width, targetX + p.width);
             float minY = startPos.Y - 16f;
             float maxY = startPos.Y + p.height + 16f;
+
             Rectangle dashPath = new Rectangle(
                 (int)minX,
                 (int)minY,
-                (int)(maxX - minX),
-                (int)(maxY - minY)
+                (int)Math.Max(1, maxX - minX),
+                (int)Math.Max(1, maxY - minY)
             );
 
-            int trueDmg = p.HeldItem.damage * 2;
-            Color textColor = p.HeldItem.type == ItemID.Muramasa ? Color.CornflowerBlue : Color.LightYellow;
+            int trueDmg = weapon.damage * 2;
+            Color textColor = weapon.type == ItemID.Muramasa ? Color.CornflowerBlue : Color.LightYellow;
 
             for (int n = 0; n < Main.maxNPCs; n++)
             {
@@ -169,35 +175,6 @@ namespace RoninSet
             }
         }
 
-        // Deteksi ayunan langsung dari paket PlayerUpdate (bisa deteksi walaupun klik kiri ditahan)
-        private void OnPlayerUpdate(object sender, GetDataHandlers.PlayerUpdateEventArgs args)
-        {
-            if (args.Player == null || !args.Player.Active) return;
-
-            Player p = args.Player.TPlayer;
-            int pIdx = p.whoAmI;
-
-            if (!HasWanderingSet(p) || !IsRoninWeapon(p.HeldItem.type))
-                return;
-
-            if (!args.Control.IsUsingItem)
-                return;
-
-            // Jeda minimal per ayunan berdasarkan useAnimation senjata
-            uint minDelay = (uint)Math.Max(10, p.HeldItem.useAnimation - 2);
-            if (Main.GameUpdateCount - lastSwingTick[pIdx] < minDelay)
-                return;
-
-            lastSwingTick[pIdx] = Main.GameUpdateCount;
-            swingCount[pIdx]++;
-
-            if (swingCount[pIdx] >= RequiredSwings)
-            {
-                swingCount[pIdx] = 0;
-                PerformDashSlash(args.Player);
-            }
-        }
-
         private void OnGameUpdate(EventArgs args)
         {
             foreach (TSPlayer tsPlayer in TShock.Players)
@@ -206,8 +183,9 @@ namespace RoninSet
 
                 Player p = tsPlayer.TPlayer;
                 int pIdx = p.whoAmI;
+                Item heldItem = p.inventory[p.selectedItem];
                 bool hasSet = HasWanderingSet(p);
-                bool hasWeapon = IsRoninWeapon(p.HeldItem.type);
+                bool hasWeapon = heldItem != null && IsRoninWeapon(heldItem.type);
                 bool isNowActive = hasSet && hasWeapon;
 
                 // 1. Pasif malam hari (mulai 7:30 PM): cukup pakai set Ronin
@@ -238,6 +216,25 @@ namespace RoninSet
                     roninActive[pIdx] = false;
                     swingCount[pIdx] = 0;
                     lastSwingTick[pIdx] = 0;
+                }
+
+                if (!isNowActive) continue;
+
+                // 3. Deteksi ayunan langsung di GameUpdate (responsif saat diam, jalan, lompat, maupun terbang)
+                if (p.controlUseItem)
+                {
+                    uint minDelay = (uint)Math.Max(8, heldItem.useAnimation - 5);
+                    if (Main.GameUpdateCount - lastSwingTick[pIdx] >= minDelay)
+                    {
+                        lastSwingTick[pIdx] = Main.GameUpdateCount;
+                        swingCount[pIdx]++;
+
+                        if (swingCount[pIdx] >= RequiredSwings)
+                        {
+                            swingCount[pIdx] = 0;
+                            PerformDashSlash(tsPlayer, heldItem);
+                        }
+                    }
                 }
             }
         }
