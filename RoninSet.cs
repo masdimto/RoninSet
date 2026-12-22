@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
@@ -14,46 +13,24 @@ namespace RoninSet
     {
         public override string Name => "RoninSet";
         public override string Author => "Kamu";
-        public override string Description => "Wandering Ronin Vanity Set Combo & Night Stealth";
-        public override Version Version => new Version(1, 2, 1);
+        public override string Description => "Wandering Ronin Set - Katana & Muramasa Dash Slash";
+        public override Version Version => new Version(2, 1, 0);
 
-        // Tracking state per pemain
-        private readonly bool[] roninComboActive = new bool[Main.maxPlayers];
+        // Pengaturan Skill
+        private const int RequiredSwings = 7;    // Tiap 7x ayun -> Dash
+        private const int DashDistanceTiles = 7; // Jarak dash horizontal (7 tile)
+
+        // State per pemain
+        private readonly bool[] roninActive = new bool[Main.maxPlayers];
         private readonly bool[] nightTextShown = new bool[Main.maxPlayers];
-        private readonly bool[] zenithActive = new bool[Main.maxPlayers];
-        private readonly int[] roninStacks = new int[Main.maxPlayers];
-        private readonly int[] tneHealStacks = new int[Main.maxPlayers];
-        private readonly int[] terraBurstStacks = new int[Main.maxPlayers];
-
-        private static readonly HashSet<int> RoninWeapons = new HashSet<int>
-        {
-            ItemID.Katana,
-            ItemID.Muramasa,
-            ItemID.NightsEdge,
-            ItemID.TrueNightsEdge,
-            ItemID.TerraBlade,
-            ItemID.Zenith
-        };
-
-        // Daftar buff potion pendukung melee untuk Zenith
-        private static readonly int[] ZenithMeleeBuffs = new int[]
-        {
-            BuffID.Wrath,
-            BuffID.Rage,
-            BuffID.Endurance,
-            BuffID.Ironskin,
-            BuffID.Regeneration,
-            BuffID.Swiftness,
-            BuffID.Tipsy,
-            BuffID.Sharpened
-        };
+        private readonly bool[] wasSwinging = new bool[Main.maxPlayers];
+        private readonly int[] swingCount = new int[Main.maxPlayers];
 
         public RoninSet(Main game) : base(game) { }
 
         public override void Initialize()
         {
             ServerApi.Hooks.GameUpdate.Register(this, OnGameUpdate);
-            ServerApi.Hooks.NpcStrike.Register(this, OnNpcStrike);
             ServerApi.Hooks.ServerLeave.Register(this, OnLeave);
         }
 
@@ -62,7 +39,6 @@ namespace RoninSet
             if (disposing)
             {
                 ServerApi.Hooks.GameUpdate.Deregister(this, OnGameUpdate);
-                ServerApi.Hooks.NpcStrike.Deregister(this, OnNpcStrike);
                 ServerApi.Hooks.ServerLeave.Deregister(this, OnLeave);
             }
             base.Dispose(disposing);
@@ -73,12 +49,10 @@ namespace RoninSet
             int idx = args.Who;
             if (idx >= 0 && idx < Main.maxPlayers)
             {
-                roninComboActive[idx] = false;
+                roninActive[idx] = false;
                 nightTextShown[idx] = false;
-                zenithActive[idx] = false;
-                roninStacks[idx] = 0;
-                tneHealStacks[idx] = 0;
-                terraBurstStacks[idx] = 0;
+                wasSwinging[idx] = false;
+                swingCount[idx] = 0;
             }
         }
 
@@ -103,6 +77,11 @@ namespace RoninSet
             return main || vanity;
         }
 
+        private bool IsRoninWeapon(int itemType)
+        {
+            return itemType == ItemID.Katana || itemType == ItemID.Muramasa;
+        }
+
         private void SendCombatText(string text, Color color, Vector2 position)
         {
             NetMessage.SendData(
@@ -114,26 +93,77 @@ namespace RoninSet
             );
         }
 
-        private void SpawnGreenExplosion(Vector2 position, int ownerIdx)
+        private void PerformDashSlash(TSPlayer tsPlayer)
         {
-            int projIdx = Projectile.NewProjectile(
-                Projectile.GetNoneSource(),
-                position.X,
-                position.Y,
-                0f,
-                0f,
-                ProjectileID.ChlorophyteOrb,
-                0,
-                0f,
-                ownerIdx
+            Player p = tsPlayer.TPlayer;
+            int pIdx = p.whoAmI;
+            int dir = p.direction; // 1 = kanan, -1 = kiri
+
+            Vector2 startPos = p.position;
+            float targetX = startPos.X;
+            float targetY = startPos.Y;
+
+            // 1. Cek tembok padat per 1 tile supaya berhenti sebelum menabrak blok
+            for (int i = 1; i <= DashDistanceTiles; i++)
+            {
+                float checkX = startPos.X + (i * 16f * dir);
+                int tileX = (int)((checkX + (dir > 0 ? p.width : 0)) / 16f);
+                int tileYTop = (int)(startPos.Y / 16f);
+                int tileYBot = (int)((startPos.Y + p.height - 1) / 16f);
+
+                bool blocked = false;
+                for (int ty = tileYTop; ty <= tileYBot; ty++)
+                {
+                    if (WorldGen.InWorld(tileX, ty) && Main.tile[tileX, ty] != null &&
+                        Main.tile[tileX, ty].active() && Main.tileSolid[Main.tile[tileX, ty].type])
+                    {
+                        blocked = true;
+                        break;
+                    }
+                }
+
+                if (blocked) break;
+                targetX = checkX;
+            }
+
+            // 2. Efek visual & suara Ninja Dodge tertinggal di posisi awal
+            NetMessage.SendData(62, -1, -1, null, pIdx, 1);
+
+            // 3. Teleport ke posisi akhir dash
+            tsPlayer.Teleport(targetX, targetY);
+
+            // 4. Hitbox jalur yang dilewati dash -> True Damage 2x damage senjata
+            float minX = Math.Min(startPos.X, targetX);
+            float maxX = Math.Max(startPos.X + p.width, targetX + p.width);
+            float minY = startPos.Y - 16f;
+            float maxY = startPos.Y + p.height + 16f;
+            Rectangle dashPath = new Rectangle(
+                (int)minX,
+                (int)minY,
+                (int)(maxX - minX),
+                (int)(maxY - minY)
             );
 
-            if (projIdx >= 0 && projIdx < Main.maxProjectiles)
+            int trueDmg = p.HeldItem.damage * 2;
+            Color textColor = p.HeldItem.type == ItemID.Muramasa ? Color.CornflowerBlue : Color.LightYellow;
+
+            for (int n = 0; n < Main.maxNPCs; n++)
             {
-                Main.projectile[projIdx].friendly = true;
-                Main.projectile[projIdx].hostile = false;
-                Main.projectile[projIdx].timeLeft = 1; // Langsung pecah jadi partikel Dust hijau
-                NetMessage.SendData(27, -1, -1, null, projIdx);
+                NPC npc = Main.npc[n];
+                if (npc == null || !npc.active || npc.friendly || npc.dontTakeDamage || npc.lifeMax <= 5)
+                    continue;
+
+                if (dashPath.Intersects(npc.Hitbox))
+                {
+                    npc.life -= trueDmg;
+                    if (npc.life <= 0)
+                    {
+                        npc.life = 0;
+                        npc.checkDead();
+                    }
+                    NetMessage.SendData(23, -1, -1, null, npc.whoAmI);
+                    SendCombatText($"⚔ -{trueDmg}", textColor, new Vector2(npc.Center.X, npc.Top.Y - 24f));
+                }
             }
         }
 
@@ -145,56 +175,12 @@ namespace RoninSet
 
                 Player p = tsPlayer.TPlayer;
                 int pIdx = p.whoAmI;
-                int held = p.HeldItem.type;
                 bool hasSet = HasWanderingSet(p);
-                bool isNowActive = hasSet && RoninWeapons.Contains(held);
-                bool isHoldingZenith = hasSet && held == ItemID.Zenith;
+                bool hasWeapon = IsRoninWeapon(p.HeldItem.type);
+                bool isNowActive = hasSet && hasWeapon;
 
-                // 1. Teks & Status Ronin Stance / Zenith (muncul sekali saat baru aktif)
-                if (isNowActive && !roninComboActive[pIdx])
-                {
-                    roninComboActive[pIdx] = true;
-                    if (isHoldingZenith)
-                    {
-                        zenithActive[pIdx] = true;
-                        SendCombatText("★ ECLIPSE MASTERY", Color.Gold, new Vector2(p.Center.X, p.Top.Y - 24f));
-                    }
-                    else
-                    {
-                        SendCombatText("⚔ RONIN STANCE", Color.Gold, new Vector2(p.Center.X, p.Top.Y - 24f));
-                    }
-                }
-                else if (isNowActive && isHoldingZenith && !zenithActive[pIdx])
-                {
-                    zenithActive[pIdx] = true;
-                    SendCombatText("★ ECLIPSE MASTERY", Color.Gold, new Vector2(p.Center.X, p.Top.Y - 24f));
-                }
-                else if (!isHoldingZenith && zenithActive[pIdx])
-                {
-                    zenithActive[pIdx] = false;
-                }
-
-                if (!isNowActive && roninComboActive[pIdx])
-                {
-                    roninComboActive[pIdx] = false;
-                    zenithActive[pIdx] = false;
-                    roninStacks[pIdx] = 0;
-                    tneHealStacks[pIdx] = 0;
-                    terraBurstStacks[pIdx] = 0;
-                }
-
-                // 2. Pasif Zenith: Semua buff potion pendukung melee selama dipegang
-                if (isHoldingZenith && Main.GameUpdateCount % 60 == 0)
-                {
-                    foreach (int buffId in ZenithMeleeBuffs)
-                    {
-                        tsPlayer.SetBuff(buffId, 180, true);
-                    }
-                }
-
-                // 3. Pasif malam hari: Stealth (aggro -= 400) + teks NIGHT STANCE
-                bool isNightStealth = isNowActive && !Main.dayTime;
-
+                // 1. Pasif malam hari (mulai 7:30 PM): cukup pakai set Ronin (tanpa harus pegang senjata)
+                bool isNightStealth = hasSet && !Main.dayTime;
                 if (isNightStealth && !nightTextShown[pIdx])
                 {
                     nightTextShown[pIdx] = true;
@@ -209,111 +195,34 @@ namespace RoninSet
                 {
                     p.aggro -= 400;
                 }
-            }
-        }
 
-        private void OnNpcStrike(NpcStrikeEventArgs args)
-        {
-            if (args.Player == null || args.Npc == null || args.Npc.friendly || args.Handled)
-                return;
-
-            Player p = args.Player;
-            int held = p.HeldItem.type;
-
-            if (!HasWanderingSet(p) || !RoninWeapons.Contains(held))
-                return;
-
-            // Zenith murni pasif buff, tidak ada combo hit
-            if (held == ItemID.Zenith)
-                return;
-
-            int pIdx = p.whoAmI;
-            NPC npc = args.Npc;
-
-            // 1. True Night's Edge: Lifesteal +10 HP tiap 10 hit
-            if (held == ItemID.TrueNightsEdge)
-            {
-                tneHealStacks[pIdx]++;
-                if (tneHealStacks[pIdx] >= 10)
+                // 2. RONIN STANCE & Dash Slash: butuh set Ronin + Katana/Muramasa
+                if (isNowActive && !roninActive[pIdx])
                 {
-                    tneHealStacks[pIdx] = 0;
-                    if (p.statLife < p.statLifeMax2)
+                    roninActive[pIdx] = true;
+                    SendCombatText("⚔ RONIN STANCE", Color.Gold, new Vector2(p.Center.X, p.Top.Y - 24f));
+                }
+                else if (!isNowActive && roninActive[pIdx])
+                {
+                    roninActive[pIdx] = false;
+                    swingCount[pIdx] = 0;
+                    wasSwinging[pIdx] = false;
+                }
+
+                if (!isNowActive) continue;
+
+                // 3. Deteksi ayunan senjata -> Dash Slash tiap 7x ayun
+                bool isSwinging = p.controlUseItem;
+                if (isSwinging && !wasSwinging[pIdx])
+                {
+                    swingCount[pIdx]++;
+                    if (swingCount[pIdx] >= RequiredSwings)
                     {
-                        p.statLife = Math.Min(p.statLife + 10, p.statLifeMax2);
-                        p.HealEffect(10);
-                        NetMessage.SendData(16, -1, -1, null, pIdx);
+                        swingCount[pIdx] = 0;
+                        PerformDashSlash(tsPlayer);
                     }
                 }
-            }
-
-            // 2. Terra Blade: Ledakan hijau tiap 10 hit (VERDANT!)
-            if (held == ItemID.TerraBlade)
-            {
-                terraBurstStacks[pIdx]++;
-                if (terraBurstStacks[pIdx] >= 10)
-                {
-                    terraBurstStacks[pIdx] = 0;
-                    int explodeDmg = (int)(args.Damage * 2.0f);
-
-                    npc.life -= explodeDmg;
-                    if (npc.life <= 0)
-                    {
-                        npc.life = 0;
-                        npc.checkDead();
-                    }
-                    NetMessage.SendData(23, -1, -1, null, npc.whoAmI);
-
-                    SpawnGreenExplosion(npc.Center, pIdx);
-                    SendCombatText($"✦ VERDANT! -{explodeDmg}", Color.LimeGreen, new Vector2(npc.Center.X, npc.Top.Y - 40f));
-                }
-                return;
-            }
-
-            // 3. Combo 5 hit (Katana, Muramasa, Night's Edge, True Night's Edge)
-            roninStacks[pIdx]++;
-            if (roninStacks[pIdx] >= 5)
-            {
-                roninStacks[pIdx] = 0;
-                int bonusDmg = 0;
-                string text = "";
-                Color color = Color.Gold;
-
-                if (held == ItemID.Katana)
-                {
-                    bonusDmg = (int)(args.Damage * 0.6f);
-                    p.AddBuff(BuffID.Swiftness, 180);
-                    text = $"⚡ QUICKDRAW! -{bonusDmg}";
-                    color = Color.LightYellow;
-                }
-                else if (held == ItemID.Muramasa || held == ItemID.NightsEdge)
-                {
-                    bonusDmg = (int)(args.Damage * 1.0f);
-                    if (Main.rand.NextFloat() < 0.3f) // Chance 30%
-                    {
-                        npc.AddBuff(BuffID.Confused, 180);
-                    }
-                    text = $"☾ SHADOW FLOW! -{bonusDmg}";
-                    color = Color.MediumPurple;
-                }
-                else if (held == ItemID.TrueNightsEdge)
-                {
-                    bonusDmg = (int)(args.Damage * 1.4f);
-                    npc.AddBuff(BuffID.Confused, 180);
-                    text = $"☾ MOONLIGHT! -{bonusDmg}";
-                    color = Color.MediumPurple;
-                }
-
-                if (bonusDmg > 0)
-                {
-                    npc.life -= bonusDmg;
-                    if (npc.life <= 0)
-                    {
-                        npc.life = 0;
-                        npc.checkDead();
-                    }
-                    NetMessage.SendData(23, -1, -1, null, npc.whoAmI);
-                    SendCombatText(text, color, new Vector2(npc.Center.X, npc.Top.Y - 24f));
-                }
+                wasSwinging[pIdx] = isSwinging;
             }
         }
     }
