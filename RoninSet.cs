@@ -15,7 +15,7 @@ namespace RoninSet
         public override string Name => "RoninSet";
         public override string Author => "Kamu";
         public override string Description => "Wandering Ronin Vanity Set Combo & Night Stealth";
-        public override Version Version => new Version(1, 2, 0);
+        public override Version Version => new Version(1, 2, 1);
 
         // Tracking state per pemain
         private readonly bool[] roninComboActive = new bool[Main.maxPlayers];
@@ -87,9 +87,9 @@ namespace RoninSet
             if (player == null || player.armor == null || player.armor.Length < 3)
                 return false;
 
-            int head = ItemID.WanderingJingasa;
-            int body = ItemID.WanderingYukata;
-            int legs = ItemID.WanderingGeta;
+            int head = ItemID.RoninHat;   // Wandering Jingasa (4775)
+            int body = ItemID.RoninShirt; // Wandering Yukata (4776)
+            int legs = ItemID.RoninPants; // Wandering Geta (4777)
 
             bool main = player.armor[0].type == head &&
                         player.armor[1].type == body &&
